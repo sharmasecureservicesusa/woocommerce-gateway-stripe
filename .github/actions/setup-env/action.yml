@@ -1,0 +1,52 @@
+name: Setup PHP and Node
+description: Composite Action with steps to setup PHP and Node
+
+inputs:
+  php-version:
+    type: string
+    default: '7.4'
+    
+runs:
+  using: "composite"
+  steps:
+
+    # PHP
+    - name: Setup PHP
+      uses: shivammathur/setup-php@0f7f1d08e3e32076e51cae65eb0b0c871405b16e # v2.34.1
+      with:
+        php-version: ${{ inputs.php-version }}
+        tools: composer
+        coverage: none
+
+    - name: Cache Composer dependencies
+      id: composer-cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ./vendor
+        key: ${{ runner.os }}-vendor-${{ hashFiles('composer.lock') }}
+
+    - name: Install Composer dependencies
+      if: ${{ steps.composer-cache.outputs.cache-hit == false }}
+      shell: bash
+      run: composer install --no-progress
+        
+    # Node
+    - name: Setup Node
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version-file: '.nvmrc'
+        cache: 'npm'
+
+    - name: Cache Node dependencies
+      id: node-cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ./node_modules
+          ~/.cache/ms-playwright
+        key: ${{ runner.os }}-node_modules-${{ hashFiles('package-lock.json') }}
+
+    - name: Install Node dependencies
+      if: ${{ steps.node-cache.outputs.cache-hit == false }}
+      shell: bash
+      run: npm ci --no-optional --ignore-scripts

@@ -1,0 +1,68 @@
+@use '../../styles/abstracts/styles';
+
+.wcstripe-tooltip {
+	&__content-wrapper {
+		// ensures that the element needed for position calculations isn't included in the DOM layout
+		display: contents;
+
+		// Ensure the TooltipBase content is centered within the button. The structure is button > div > TooltipBase content.
+		div.wcstripe-tooltip__content-wrapper > * {
+			display: flex;
+			align-items: center;
+			justify-content: center;
+		}
+	}
+
+	&__tooltip-wrapper {
+		visibility: hidden;
+		position: fixed;
+		opacity: 0;
+		transition: opacity 150ms ease-in;
+		// gotta do it a bit higher than the modal used in Gutenberg, to ensure the tooltip appears on top 😅
+		z-index: 100010;
+
+		&.is-hiding {
+			opacity: 0 !important;
+			transition: opacity 200ms ease-out 300ms;
+		}
+	}
+
+	&__tooltip {
+		position: relative;
+
+		color: styles.$white;
+		background-color: styles.$gray-900;
+		padding: 10px;
+		text-align: center;
+		text-wrap: balance;
+
+		a {
+			color: styles.$white;
+			text-decoration: underline;
+
+			&:hover {
+				opacity: 0.85;
+			}
+		}
+
+		&::after {
+			content: ' ';
+			position: absolute;
+
+			// assuming all the tooltips are displayed at the top of the wrapped element.
+			// no need to complicate things since that's the only use case at the moment.
+			bottom: 0;
+			left: 50%;
+			transform: translate(-50%, 22px);
+			border: solid 15px transparent;
+			border-top-color: styles.$gray-900;
+		}
+
+		&-left-top {
+			&::after {
+				left: 0;
+				transform: translate(0, 22px);
+			}
+		}
+	}
+}

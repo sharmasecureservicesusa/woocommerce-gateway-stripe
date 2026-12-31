@@ -1,0 +1,349 @@
+import { expect } from '@playwright/test';
+import fs from 'fs';
+import path from 'path';
+import stripe from 'stripe';
+import { fileURLToPath } from 'url';
+import { user } from './index.js';
+
+const {
+	ADMIN_USER,
+	E2E_ROOT,
+	PLUGIN_REPOSITORY,
+	PLUGIN_VERSION,
+	STRIPE_PUB_KEY,
+	STRIPE_SECRET_KEY,
+	SSH_HOST,
+	SSH_USER,
+	SSH_PASSWORD,
+	SSH_PATH,
+} = process.env;
+
+/**
+ * Helper function to login a WP admin user and save the state on a given path.
+ * @param {Page} page Playwright page object.
+ * @param {string} username Username of the user to login.
+ * @param {string} password Password of the user to login.
+ * @param {string} statePath Path to save the state.
+ * @param {number} retries Number of retries to login.
+ * @return {Promise} Promise object represents the state of the operation.
+ */
+export const loginAdminAndSaveState = ( {
+	page,
+	username,
+	password,
+	statePath,
+	retries,
+} ) =>
+	new Promise( ( resolve ) => {
+		( async () => {
+			// Sign in as admin user and save state
+			console.log( '- Trying to log-in as admin...' );
+			await user.login( page, username, password, retries );
+			await page.context().storageState( { path: statePath } );
+			console.log( '\u2714 Logged-in as admin successfully.' );
+			resolve();
+		} )();
+	} );
+
+/**
+ * Helper function to create WC API tokens and save them as env variables.
+ * This function is used when the admin user is already logged in.
+ * @param {Page} page Playwright page object.
+ * @return {Promise} Promise object represents the state of the operation.
+ */
+export const createApiTokens = ( page ) =>
+	new Promise( ( resolve, reject ) => {
+		( async () => {
+			const nRetries = 5;
+			for ( let i = 0; i < nRetries; i++ ) {
+				try {
+					console.log( '- Trying to add consumer token...' );
+					await page.goto(
+						`/wp-admin/admin.php?page=wc-settings&tab=advanced&section=keys&create-key=1`
+					);
+					await page.fill( '#key_description', 'Key for API access' );
+					await page.selectOption( '#key_permissions', 'read_write' );
+					await page.click( 'text=Generate API key' );
+					process.env.CONSUMER_KEY =
+						await page.inputValue( '#key_consumer_key' );
+					process.env.CONSUMER_SECRET = await page.inputValue(
+						'#key_consumer_secret'
+					);
+					console.log( '\u2714 Added consumer token successfully.' );
+					resolve();
+					return;
+				} catch ( e ) {
+					console.log(
+						`Failed to add consumer token. Retrying... ${ i }/${ nRetries }`
+					);
+					console.log( e );
+				}
+			}
+			reject();
+		} )();
+	} );
+
+/**
+ * Helper function to download the given plugin, from the given repository, and install it on the site.
+ *
+ * Tip: This is useful when we want to test a specific version of the given plugin.
+ * If the given plugin is already installed, it will be updated to the specified version.
+ *
+ * @param {Page} page Playwright page object.
+ * @param {string} repo The repository to download the plugin from.
+ * @param {string} pluginSlug The plugin slug.
+ * @param {string} version The version of the plugin to install.
+ *
+ * @returns {Promise} A promise that resolves when the plugin is installed.
+ */
+export const installPluginFromRepository = async (
+	page,
+	repo,
+	pluginSlug,
+	version = 'latest'
+) => {
+	console.log(
+		`- Trying to install ${ pluginSlug }@${ version } from ${ repo } repository...`
+	);
+
+	const pluginZip = `${ pluginSlug }.zip`;
+	const pluginZipPath = path.resolve(
+		fileURLToPath( import.meta.url ),
+		'../../tmp',
+		pluginZip
+	);
+
+	// Download the needed plugin (lazy-loaded to avoid requiring axios in QIT).
+	const { downloadRelease } = await import( './plugin-utils.js' );
+	await downloadRelease( {
+		repo,
+		releaseTag: version,
+		filename: pluginZip,
+		downloadPath: pluginZipPath,
+	} );
+	await page.goto( 'wp-admin/plugin-install.php?tab=upload', {
+		waitUntil: 'networkidle',
+	} );
+
+	await page.setInputFiles( 'input#pluginzip', pluginZipPath, {
+		timeout: 10000,
+	} );
+	await page.click( "input[type='submit'] >> text=Install Now" );
+	await page.waitForLoadState( 'networkidle' );
+
+	const activateButtonText = 'text=Activate Plugin';
+	const replaceButtonText = 'text=Replace current with uploaded';
+	let continueButton;
+
+	if ( await page.isVisible( activateButtonText ) ) {
+		continueButton = page.locator( activateButtonText );
+	} else if ( await page.isVisible( replaceButtonText ) ) {
+		continueButton = page.locator( replaceButtonText );
+	} else {
+		throw new Error(
+			'Unable to install the plugin. Button to proceed not found.'
+		);
+	}
+
+	await continueButton.click( {
+		timeout: 10000,
+	} );
+
+	await expect( page.locator( '#wpbody-content .wrap' ) ).toContainText(
+		/Plugin ((?:downgraded|updated) successfully|activated.)/gi
+	);
+
+	await page.goto( 'wp-admin/plugins.php', {
+		waitUntil: 'networkidle',
+	} );
+
+	// Assert that the plugin is listed and active
+	await expect(
+		page.locator(
+			`#deactivate-${ pluginSlug }, #deactivate-woocommerce-com-${ pluginSlug }`
+		)
+	).toBeVisible();
+
+	console.log( `\u2714 ${ pluginSlug } plugin installed successfully.` );
+};
+
+/**
+ * Helper function to run an array of commands in a SSH server.
+ * @param {Array.<string>} commands The array of commands.
+ * @returns The promise for the SSH connection.
+ */
+const sshExecCommands = async ( commands ) => {
+	const { NodeSSH } = await import( 'node-ssh' );
+	const ssh = new NodeSSH();
+	const credentials = getServerCredentialsFromEnv();
+	return ssh.connect( credentials ).then( async () => {
+		for ( const command of commands ) {
+			console.log(
+				`${ command.substring( 0, 100 ) }${
+					command.length <= 100 ? '' : '...'
+				}`
+			);
+			await ssh
+				.execCommand( command, { cwd: credentials.path } )
+				.then( ( result ) => {
+					console.log(
+						`${ result.stdout.substring( 0, 100 ) }${
+							result.stdout.length <= 100 ? '' : '...'
+						}`
+					);
+				} );
+		}
+	} );
+};
+
+/**
+ * Helper function to get the SSH credentials from the env variables.
+ * @returns the credentials inside an object that is ready to be used in NodeSSH.
+ */
+const getServerCredentialsFromEnv = () => {
+	return {
+		host: SSH_HOST.replace( /\/$/, '' ),
+		username: SSH_USER,
+		password: SSH_PASSWORD,
+		path: SSH_PATH,
+	};
+};
+
+/**
+ * Helper function to perform the WooCommerce setup over SSH.
+ * @returns The promise for the SSH connection.
+ */
+export const setupWoo = async () => {
+	const shortcodeCartPostContent = fs
+		.readFileSync(
+			path.resolve( E2E_ROOT, './test-data/cart-shortcode-content.html' ),
+			'utf8'
+		)
+		.replace( '\n', '' );
+	const shortcodeCheckoutPostContent = fs
+		.readFileSync(
+			path.resolve(
+				E2E_ROOT,
+				'./test-data/checkout-shortcode-content.html'
+			),
+			'utf8'
+		)
+		.replace( '\n', '' );
+
+	const setupCommands = [
+		'wp config set WP_DEBUG false --raw',
+		'wp plugin install woocommerce --force --activate',
+		'wp plugin install woocommerce-gateway-stripe --activate',
+		'wp plugin install disable-emails --activate', // Disable emails to avoid spamming the store owner.
+		'wp theme install storefront --activate',
+		'wp option set woocommerce_store_address "60 29th Street"',
+		'wp option set woocommerce_store_address_2 "#343"',
+		'wp option set woocommerce_store_city "San Francisco"',
+		'wp option set woocommerce_default_country "US:CA"',
+		'wp option set woocommerce_store_postcode "94110"',
+		'wp option set woocommerce_currency "USD"',
+		'wp option set woocommerce_product_type "both"',
+		'wp option set woocommerce_allow_tracking "no"',
+		'wp option set woocommerce_coming_soon "no"',
+		`wp --user=${ ADMIN_USER } wc tool run install_pages`,
+		'wp plugin install wordpress-importer --activate',
+		'wp import wp-content/plugins/woocommerce/sample-data/sample_products.xml --authors=skip',
+		`wp --user=${ ADMIN_USER } wc shipping_zone create --name="Everywhere" --order=1`,
+		`wp --user=${ ADMIN_USER } wc shipping_zone_method create 1 --method_id="flat_rate"`,
+		`wp --user=${ ADMIN_USER } wc shipping_zone_method create 1 --method_id="free_shipping"`,
+		`wp option update --format=json woocommerce_flat_rate_1_settings '{"title":"Flat rate","tax_status":"taxable","cost":"10"}'`,
+		`wp post create --post_type=page --post_title='Cart Shortcode' --post_name='cart-shortcode' --post_status=publish --page_template='template-fullwidth.php' --post_content='${ shortcodeCartPostContent }'`,
+		`wp post create --post_type=page --post_title='Checkout Shortcode' --post_name='checkout-shortcode' --post_status=publish --page_template='template-fullwidth.php' --post_content='${ shortcodeCheckoutPostContent }'`,
+	];
+
+	return sshExecCommands( setupCommands );
+};
+
+/**
+ * Helper function to perform the Stripe plugin setup.
+ * @param {Page} page The page object.
+ * @param {string} baseUrl The base URL for the site.
+ * @returns The promise that resolves when the Stripe plugin is setup.
+ */
+export const setupStripe = ( page, baseUrl ) =>
+	new Promise( ( resolve, reject ) => {
+		( async () => {
+			try {
+				// Clean up previous Stripe settings.
+				await sshExecCommands( [
+					'wp option delete woocommerce_stripe_settings',
+				] );
+
+				const stripeClient = stripe( process.env.STRIPE_SECRET_KEY );
+
+				// Clean-up previous webhooks for this URL. We can only get the Webhook secret via API when it's created.
+				const webhookURL = `${ baseUrl }?wc-api=wc_stripe`;
+
+				await stripeClient.webhookEndpoints
+					.list()
+					.then( ( result ) =>
+						result.data.filter( ( w ) => w.url == webhookURL )
+					)
+					.then( async ( webhooks ) => {
+						for ( const webhook of webhooks ) {
+							stripeClient.webhookEndpoints.del( webhook.id );
+						}
+					} );
+
+				// Create a new webhook.
+				const webhookEndpoint =
+					await stripeClient.webhookEndpoints.create( {
+						url: webhookURL,
+						enabled_events: [ '*' ],
+						description: 'Webhook created for E2E tests.',
+					} );
+
+				const settings = {
+					enabled: 'yes',
+					title: 'Credit Card (Stripe)',
+					description: 'Pay with your credit card via Stripe.',
+					api_credentials: '',
+					testmode: 'yes',
+					test_publishable_key: STRIPE_PUB_KEY,
+					test_secret_key: STRIPE_SECRET_KEY,
+					publishable_key: '',
+					secret_key: '',
+					webhook: '',
+					test_webhook_secret: webhookEndpoint.secret,
+					webhook_secret: '',
+					inline_cc_form: 'no',
+					statement_descriptor: '',
+					short_statement_descriptor: '',
+					capture: 'yes',
+					express_checkout: 'yes',
+					express_checkout_button_type: 'buy',
+					express_checkout_button_theme: 'dark',
+					express_checkout_button_locations: [
+						'product',
+						'cart',
+						'checkout',
+					],
+					express_checkout_button_size: 'default',
+					saved_cards: 'yes',
+					logging: 'no',
+					upe_checkout_experience_enabled: 'yes',
+				};
+
+				await sshExecCommands( [
+					`wp option set woocommerce_stripe_settings --format=json '${ JSON.stringify(
+						settings
+					) }'`,
+				] );
+
+				console.log(
+					'\u2714 Updated Stripe plugin settings successfully.'
+				);
+				resolve();
+				return;
+			} catch ( e ) {
+				reject( e );
+			}
+
+			reject();
+		} )();
+	} );

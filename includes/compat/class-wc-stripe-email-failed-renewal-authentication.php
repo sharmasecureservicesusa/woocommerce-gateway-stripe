@@ -5,8 +5,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 /**
  * Failed Renewal/Pre-Order Authentication Notification
- *
- * @extends WC_Email_Customer_Invoice
  */
 class WC_Stripe_Email_Failed_Renewal_Authentication extends WC_Stripe_Email_Failed_Authentication {
 	/**
@@ -14,7 +12,7 @@ class WC_Stripe_Email_Failed_Renewal_Authentication extends WC_Stripe_Email_Fail
 	 *
 	 * @param WC_Email[] $email_classes All existing instances of WooCommerce emails.
 	 */
-	public function __construct( $email_classes = array() ) {
+	public function __construct( $email_classes = [] ) {
 		$this->id             = 'failed_renewal_authentication';
 		$this->title          = __( 'Failed Subscription Renewal SCA Authentication', 'woocommerce-gateway-stripe' );
 		$this->description    = __( 'Sent to a customer when a renewal fails because the transaction requires an SCA verification. The email contains renewal order information and payment links.', 'woocommerce-gateway-stripe' );
@@ -25,7 +23,7 @@ class WC_Stripe_Email_Failed_Renewal_Authentication extends WC_Stripe_Email_Fail
 		$this->template_base  = plugin_dir_path( WC_STRIPE_MAIN_FILE ) . 'templates/';
 
 		// Triggers the email at the correct hook.
-		add_action( 'wc_gateway_stripe_process_payment_authentication_required', array( $this, 'trigger' ) );
+		add_action( 'wc_gateway_stripe_process_payment_authentication_required', [ $this, 'trigger' ] );
 
 		if ( isset( $email_classes['WCS_Email_Customer_Renewal_Invoice'] ) ) {
 			$this->original_email = $email_classes['WCS_Email_Customer_Renewal_Invoice'];
@@ -39,22 +37,27 @@ class WC_Stripe_Email_Failed_Renewal_Authentication extends WC_Stripe_Email_Fail
 	 * Triggers the email while also disconnecting the original Subscriptions email.
 	 *
 	 * @param WC_Order $order The order that is being paid.
+	 * @return void
 	 */
 	public function trigger( $order ) {
-		if ( function_exists( 'wcs_order_contains_subscription' ) && ( wcs_order_contains_subscription( $order->get_id() ) || wcs_is_subscription( $order->get_id() ) || wcs_order_contains_renewal( $order->get_id() ) ) ) {
+		if ( function_exists( 'wcs_order_contains_subscription' )
+			&& function_exists( 'wcs_is_subscription' )
+			&& function_exists( 'wcs_order_contains_renewal' )
+			&& ( wcs_order_contains_subscription( $order->get_id() ) || wcs_is_subscription( $order->get_id() ) || wcs_order_contains_renewal( $order->get_id() ) )
+		) {
 			parent::trigger( $order );
 
 			// Prevent the renewal email from WooCommerce Subscriptions from being sent.
 			if ( isset( $this->original_email ) ) {
-				remove_action( 'woocommerce_generated_manual_renewal_order_renewal_notification', array( $this->original_email, 'trigger' ) );
-				remove_action( 'woocommerce_order_status_failed_renewal_notification', array( $this->original_email, 'trigger' ) );
+				remove_action( 'woocommerce_generated_manual_renewal_order_renewal_notification', [ $this->original_email, 'trigger' ] );
+				remove_action( 'woocommerce_order_status_failed_renewal_notification', [ $this->original_email, 'trigger' ] );
 			}
 
 			// Prevent the retry email from WooCommerce Subscriptions from being sent.
-			add_filter( 'wcs_get_retry_rule_raw', array( $this, 'prevent_retry_notification_email' ), 100, 3 );
+			add_filter( 'wcs_get_retry_rule_raw', [ $this, 'prevent_retry_notification_email' ], 100, 3 );
 
 			// Send email to store owner indicating communication is happening with the customer to request authentication.
-			add_filter( 'wcs_get_retry_rule_raw', array( $this, 'set_store_owner_custom_email' ), 100, 3 );
+			add_filter( 'wcs_get_retry_rule_raw', [ $this, 'set_store_owner_custom_email' ], 100, 3 );
 		}
 	}
 
@@ -85,7 +88,7 @@ class WC_Stripe_Email_Failed_Renewal_Authentication extends WC_Stripe_Email_Fail
 	 * @return array
 	 */
 	public function prevent_retry_notification_email( $rule_array, $retry_number, $order_id ) {
-		if ( wcs_get_objects_property( $this->object, 'id' ) === $order_id ) {
+		if ( function_exists( 'wcs_get_objects_property' ) && wcs_get_objects_property( $this->object, 'id' ) === $order_id ) {
 			$rule_array['email_template_customer'] = '';
 		}
 
@@ -102,6 +105,7 @@ class WC_Stripe_Email_Failed_Renewal_Authentication extends WC_Stripe_Email_Fail
 	 */
 	public function set_store_owner_custom_email( $rule_array, $retry_number, $order_id ) {
 		if (
+			function_exists( 'wcs_get_objects_property' ) &&
 			wcs_get_objects_property( $this->object, 'id' ) === $order_id &&
 			'' !== $rule_array['email_template_admin'] // Only send our email if a retry admin email was already going to be sent.
 		) {

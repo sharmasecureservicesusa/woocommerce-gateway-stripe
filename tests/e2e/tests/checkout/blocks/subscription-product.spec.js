@@ -1,0 +1,53 @@
+import { test } from '@playwright/test';
+import { randomUUID } from 'crypto';
+import config from 'config';
+import { api, payments, products } from '../../../utils';
+
+const {
+	clickPlaceOrder,
+	setupBlocksCheckout,
+	fillCreditCardDetails,
+	addSubscriptionToCart,
+	getCartTotal,
+	waitForOrderReceivedPageAndConfirmExpectedTotal,
+} = payments;
+
+let productId;
+
+test.beforeAll( async () => {
+	productId = await api.create.product( products.subscriptionData() );
+} );
+
+test.afterAll( async () => {
+	await api.deletePost.product( productId );
+} );
+
+test( 'customer can purchase a subscription product @smoke @blocks @subscriptions', async ( {
+	page,
+	browser,
+} ) => {
+	await addSubscriptionToCart( page, productId );
+
+	const randomString = randomUUID();
+	// Subscriptions will create an account for this checkout, we need a random email.
+	const customerData = {
+		...config.get( 'addresses.customer.billing' ),
+		email:
+			randomString +
+			'+' +
+			config.get( 'addresses.customer.billing.email' ),
+	};
+
+	await setupBlocksCheckout( page, customerData );
+	await fillCreditCardDetails( page, config.get( 'cards.no-3ds' ) );
+
+	const expectedTotal = await getCartTotal( page );
+
+	await clickPlaceOrder( page );
+
+	await waitForOrderReceivedPageAndConfirmExpectedTotal(
+		browser,
+		page,
+		expectedTotal
+	);
+} );

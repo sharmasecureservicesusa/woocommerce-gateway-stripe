@@ -1,10 +1,12 @@
-/* global wc_stripe_params */
+/* global wc_stripe_params, Stripe */
 
-jQuery( function( $ ) {
+jQuery( function($ ) {
 	'use strict';
 
 	try {
-		var stripe = Stripe( wc_stripe_params.key );
+		var stripe = Stripe( wc_stripe_params.key, {
+			locale: wc_stripe_params.stripe_locale || 'auto',
+		} );
 	} catch( error ) {
 		console.log( error );
 		return;
@@ -90,7 +92,7 @@ jQuery( function( $ ) {
 			elementClasses = wc_stripe_params.elements_classes ? wc_stripe_params.elements_classes : elementClasses;
 
 			if ( 'yes' === wc_stripe_params.inline_cc_form ) {
-				stripe_card = elements.create( 'card', { style: elementStyles, hidePostalCode: true } );
+				stripe_card = elements.create( 'card', { style: elementStyles, hidePostalCode: true, hideIcon: true } );
 
 				stripe_card.addEventListener( 'change', function( event ) {
 					wc_stripe_form.onCCFormChange();
@@ -100,7 +102,7 @@ jQuery( function( $ ) {
 					}
 				} );
 			} else {
-				stripe_card = elements.create( 'cardNumber', { style: elementStyles, classes: elementClasses } );
+				stripe_card = elements.create( 'cardNumber', { style: elementStyles, classes: elementClasses, showIcon: false } );
 				stripe_exp  = elements.create( 'cardExpiry', { style: elementStyles, classes: elementClasses } );
 				stripe_cvc  = elements.create( 'cardCvc', { style: elementStyles, classes: elementClasses } );
 
@@ -209,7 +211,7 @@ jQuery( function( $ ) {
 
 			$( 'form.woocommerce-checkout' )
 				.on(
-					'checkout_place_order_stripe checkout_place_order_stripe_bancontact checkout_place_order_stripe_sofort checkout_place_order_stripe_giropay checkout_place_order_stripe_ideal checkout_place_order_stripe_alipay checkout_place_order_stripe_sepa',
+					'checkout_place_order_stripe checkout_place_order_stripe_bancontact checkout_place_order_stripe_sofort checkout_place_order_stripe_ideal checkout_place_order_stripe_alipay checkout_place_order_stripe_sepa checkout_place_order_stripe_boleto checkout_place_order_stripe_oxxo',
 					this.onSubmit
 				);
 
@@ -251,13 +253,35 @@ jQuery( function( $ ) {
 			);
 
 			// Subscription early renewals modal.
-			$( '#early_renewal_modal_submit' ).on( 'click', this.onEarlyRenewalSubmit );
+			if ($('#early_renewal_modal_submit[data-payment-method]').length) {
+				$('#early_renewal_modal_submit[data-payment-method=stripe]').on('click', this.onEarlyRenewalSubmit);
+			} else {
+				$('#early_renewal_modal_submit').on('click', this.onEarlyRenewalSubmit);
+			}
 
 			wc_stripe_form.createElements();
 
 			// Listen for hash changes in order to handle payment intents
 			window.addEventListener( 'hashchange', wc_stripe_form.onHashChange );
 			wc_stripe_form.maybeConfirmIntent();
+
+			//Mask CPF/CNPJ field when using Boleto
+			$( document ).on( 'change', '.wc_payment_methods', function () {
+				if ( ! $( '#stripe_boleto_tax_id' ).length ) {
+					return;
+				}
+
+				var TaxIdMaskBehavior = function ( val ) {
+						return val.replace( /\D/g, '' ).length >= 12 ? '00.000.000/0000-00' : '000.000.000-009999';
+					},
+					spOptions = {
+						onKeyPress: function ( val, e, field, options ) {
+							field.mask( TaxIdMaskBehavior.apply( {}, arguments ), options );
+						}
+					};
+
+				$( '#stripe_boleto_tax_id' ).mask( TaxIdMaskBehavior, spOptions );
+			});
 		},
 
 		/**
@@ -266,7 +290,7 @@ jQuery( function( $ ) {
 		 * @return {boolean}
 		 */
 		isStripeChosen: function() {
-			return $( '#payment_method_stripe, #payment_method_stripe_bancontact, #payment_method_stripe_sofort, #payment_method_stripe_giropay, #payment_method_stripe_ideal, #payment_method_stripe_alipay, #payment_method_stripe_sepa, #payment_method_stripe_eps, #payment_method_stripe_multibanco' ).is( ':checked' ) || ( $( '#payment_method_stripe' ).is( ':checked' ) && 'new' === $( 'input[name="wc-stripe-payment-token"]:checked' ).val() ) || ( $( '#payment_method_stripe_sepa' ).is( ':checked' ) && 'new' === $( 'input[name="wc-stripe-payment-token"]:checked' ).val() );
+			return $( '#payment_method_stripe, #payment_method_stripe_bancontact, #payment_method_stripe_sofort, #payment_method_stripe_ideal, #payment_method_stripe_alipay, #payment_method_stripe_sepa, #payment_method_stripe_eps, #payment_method_stripe_multibanco, #payment_method_stripe_boleto, #payment_method_stripe_oxxo' ).is( ':checked' ) || ( $( '#payment_method_stripe' ).is( ':checked' ) && 'new' === $( 'input[name="wc-stripe-payment-token"]:checked' ).val() ) || ( $( '#payment_method_stripe_sepa' ).is( ':checked' ) && 'new' === $( 'input[name="wc-stripe-payment-token"]:checked' ).val() );
 		},
 
 		/**
@@ -276,18 +300,18 @@ jQuery( function( $ ) {
 		 */
 		isStripeSaveCardChosen: function() {
 			return (
-				$( '#payment_method_stripe' ).is( ':checked' )
-				&& $( 'input[name="wc-stripe-payment-token"]' ).is( ':checked' )
-				&& 'new' !== $( 'input[name="wc-stripe-payment-token"]:checked' ).val()
+				$( '#payment_method_stripe' ).is( ':checked' ) &&
+				$( 'input[name="wc-stripe-payment-token"]' ).is( ':checked' ) &&
+				'new' !== $( 'input[name="wc-stripe-payment-token"]:checked' ).val()
 			) || (
-				$( '#payment_method_stripe_sepa' ).is( ':checked' )
-				&& $( 'input[name="wc-stripe_sepa-payment-token"]' ).is( ':checked' )
-				&& 'new' !== $( 'input[name="wc-stripe_sepa-payment-token"]:checked' ).val()
+				$( '#payment_method_stripe_sepa' ).is( ':checked' ) &&
+				$( 'input[name="wc-stripe_sepa-payment-token"]' ).is( ':checked' ) &&
+				'new' !== $( 'input[name="wc-stripe_sepa-payment-token"]:checked' ).val()
 			);
 		},
 
 		/**
-		 * Check if Stripe credit card is being used used.
+		 * Check if Stripe credit card is being used.
 		 *
 		 * @return {boolean}
 		 */
@@ -296,7 +320,7 @@ jQuery( function( $ ) {
 		},
 
 		/**
-		 * Check if Stripe Bancontact is being used used.
+		 * Check if Stripe Bancontact is being used.
 		 *
 		 * @return {boolean}
 		 */
@@ -305,16 +329,7 @@ jQuery( function( $ ) {
 		},
 
 		/**
-		 * Check if Stripe Giropay is being used used.
-		 *
-		 * @return {boolean}
-		 */
-		isGiropayChosen: function() {
-			return $( '#payment_method_stripe_giropay' ).is( ':checked' );
-		},
-
-		/**
-		 * Check if Stripe iDeal is being used used.
+		 * Check if Stripe iDEAL is being used.
 		 *
 		 * @return {boolean}
 		 */
@@ -323,7 +338,7 @@ jQuery( function( $ ) {
 		},
 
 		/**
-		 * Check if Stripe SOFORT is being used used.
+		 * Check if Stripe Sofort is being used.
 		 *
 		 * @return {boolean}
 		 */
@@ -332,7 +347,7 @@ jQuery( function( $ ) {
 		},
 
 		/**
-		 * Check if Stripe Alipay is being used used.
+		 * Check if Stripe Alipay is being used.
 		 *
 		 * @return {boolean}
 		 */
@@ -341,7 +356,7 @@ jQuery( function( $ ) {
 		},
 
 		/**
-		 * Check if Stripe SEPA Direct Debit is being used used.
+		 * Check if Stripe SEPA Direct Debit is being used.
 		 *
 		 * @return {boolean}
 		 */
@@ -350,7 +365,7 @@ jQuery( function( $ ) {
 		},
 
 		/**
-		 * Check if Stripe P24 is being used used.
+		 * Check if Stripe P24 is being used.
 		 *
 		 * @return {boolean}
 		 */
@@ -359,7 +374,7 @@ jQuery( function( $ ) {
 		},
 
 		/**
-		 * Check if Stripe EPS is being used used.
+		 * Check if Stripe EPS is being used.
 		 *
 		 * @return {boolean}
 		 */
@@ -368,12 +383,30 @@ jQuery( function( $ ) {
 		},
 
 		/**
-		 * Check if Stripe Multibanco is being used used.
+		 * Check if Stripe Multibanco is being used.
 		 *
 		 * @return {boolean}
 		 */
 		isMultibancoChosen: function() {
 			return $( '#payment_method_stripe_multibanco' ).is( ':checked' );
+		},
+
+		/**
+		 * Check if Stripe Boleto is being used.
+		 *
+		 * @return {boolean}
+		 */
+		isBoletoChosen: function() {
+			return $( '#payment_method_stripe_boleto' ).is( ':checked' );
+		},
+
+		/**
+		 * Check if Stripe OXXO is being used.
+		 *
+		 * @return {boolean}
+		 */
+		isOxxoChosen: function() {
+			return $( '#payment_method_stripe_oxxo' ).is( ':checked' );
 		},
 
 		/**
@@ -501,8 +534,12 @@ jQuery( function( $ ) {
 				return stripe.createSource( iban, extra_details ).then( wc_stripe_form.sourceResponse );
 			}
 
-			// Handle card payments.
-			return stripe.createSource( stripe_card, extra_details )
+			// This part is exclusive to card payments so we create a payment method, not a source.
+			return stripe.createPaymentMethod( {
+				type: 'card',
+				card: stripe_card,
+				billing_details: extra_details.owner,
+			} )
 				.then( wc_stripe_form.sourceResponse );
 		},
 
@@ -519,11 +556,15 @@ jQuery( function( $ ) {
 
 			wc_stripe_form.reset();
 
+			// TODO: This can be restored to the optional chaining and nullish coalescing operators version, when we move
+			// this file to the building pipeline: response?.paymentMethod?.id ?? response?.source?.id
+			var payment_method_id = response.paymentMethod && response.paymentMethod.id ? response.paymentMethod.id : response.source && response.source.id ? response.source.id : undefined;
+
 			wc_stripe_form.form.append(
 				$( '<input type="hidden" />' )
 					.addClass( 'stripe-source' )
 					.attr( 'name', 'stripe_source' )
-					.val( response.source.id )
+					.val( payment_method_id )
 			);
 
 			if ( $( 'form#add_payment_method' ).length || $( '#wc-stripe-change-payment-method' ).length ) {
@@ -546,11 +587,15 @@ jQuery( function( $ ) {
 				}
 			};
 
+			// TODO: This can be restored to the optional chaining and nullish coalescing operators version, when we move
+			// this file to the building pipeline: response?.paymentMethod?.id ?? response?.source?.id
+			var payment_method_id = response.paymentMethod && response.paymentMethod.id ? response.paymentMethod.id : response.source && response.source.id ? response.source.id : undefined;
+
 			$.post( {
 				url: wc_stripe_form.getAjaxURL( 'create_setup_intent'),
 				dataType: 'json',
 				data: {
-					stripe_source_id: response.source.id,
+					stripe_source_id: payment_method_id,
 					nonce: wc_stripe_params.add_card_nonce,
 				},
 				error: function() {
@@ -568,7 +613,7 @@ jQuery( function( $ ) {
 					return;
 				}
 
-				stripe.confirmCardSetup( serverResponse.client_secret, { payment_method: response.source.id } )
+				stripe.confirmCardSetup( serverResponse.client_secret, { payment_method: payment_method_id } )
 					.then( function( result ) {
 						if ( result.error ) {
 							$( document.body ).trigger( 'stripeError', result );
@@ -606,7 +651,6 @@ jQuery( function( $ ) {
 			// For methods that needs redirect, we will create the source server side so we can obtain the order ID.
 			if (
 				wc_stripe_form.isBancontactChosen() ||
-				wc_stripe_form.isGiropayChosen() ||
 				wc_stripe_form.isIdealChosen() ||
 				wc_stripe_form.isAlipayChosen() ||
 				wc_stripe_form.isSofortChosen() ||
@@ -618,9 +662,122 @@ jQuery( function( $ ) {
 			}
 
 			wc_stripe_form.block();
-			wc_stripe_form.createSource();
+
+			if( wc_stripe_form.isBoletoChosen() ) {
+				if( ! $( '#stripe_boleto_tax_id' ).val() ) {
+					wc_stripe_form.submitError( wc_stripe_params.cpf_cnpj_required_msg );
+					wc_stripe_form.unblock();
+					return false;
+				}
+
+				wc_stripe_form.handleBoleto();
+			} else if ( wc_stripe_form.isOxxoChosen() ) {
+				wc_stripe_form.handleOxxo();
+			} else {
+				wc_stripe_form.createSource();
+			}
 
 			return false;
+		},
+
+		/**
+		 * Will show a modal for printing the Boleto.
+		 * After the customer closes the modal proceeds with checkout normally
+		 */
+		handleBoleto: function () {
+			wc_stripe_form.executeCheckout( 'boleto', function ( checkout_response ) {
+				stripe.confirmBoletoPayment(
+					checkout_response.client_secret,
+					checkout_response.confirm_payment_data
+				)
+					.then(function ( response ) {
+						wc_stripe_form.handleConfirmResponse( checkout_response, response );
+					});
+			} );
+		},
+
+		/**
+		 * Executes the checkout and then execute the callback instead of redirect to success page
+		 * @param callback
+		 */
+		executeCheckout: function ( payment_method, callback ) {
+			const formFields = wc_stripe_form.form.serializeArray().reduce( ( obj, field ) => {
+				obj[ field.name ] = field.value;
+				return obj;
+			}, {} );
+
+			if( wc_stripe_form.form.attr('id') === 'order_review' ) {
+				formFields._ajax_nonce = wc_stripe_params.updatePaymentIntentNonce;
+				formFields.order_id = wc_stripe_params.orderId;
+				formFields.stripe_order_key = wc_stripe_params.stripe_order_key;
+
+				$.ajax( {
+					url: wc_stripe_form.getAjaxURL( payment_method + '_update_payment_intent' ),
+					type: 'POST',
+					data: formFields,
+					success: function ( response ) {
+
+						if( 'success' !== response.result ) {
+							wc_stripe_form.submitError( response.messages );
+							wc_stripe_form.unblock();
+							return;
+						}
+
+						callback( response );
+					}
+				} );
+
+			} else {
+				$.ajax( {
+					url: wc_stripe_params.checkout_url,
+					type: 'POST',
+					data: formFields,
+					success: function ( checkout_response ) {
+
+						if( 'success' !== checkout_response.result ) {
+							wc_stripe_form.submitError( checkout_response.messages, true );
+							wc_stripe_form.unblock();
+							return;
+						}
+
+						callback( checkout_response );
+					}
+				} );
+			}
+		},
+
+		/**
+		 * Handles response of the Confirm<payment_method>Payment like confirmBoletoPayment and confirmOxxoPayment
+		 * @param checkout_response
+		 * @param response
+		 */
+		handleConfirmResponse: function ( checkout_response, response ) {
+			if ( response.error ) {
+				$( document.body ).trigger( 'stripeError', response );
+				return;
+			}
+
+			if ( -1 === checkout_response.redirect.indexOf( 'https://' ) || -1 === checkout_response.redirect.indexOf( 'http://' ) ) {
+				window.location = checkout_response.redirect;
+			} else {
+				window.location = decodeURI( checkout_response.redirect );
+			}
+		},
+
+		/**
+		 * Will show a modal for printing the OXXO Voucher.
+		 * After the customer closes the modal proceeds with checkout normally
+		 */
+		handleOxxo: function () {
+			wc_stripe_form.executeCheckout( 'oxxo', function ( checkout_response ) {
+				stripe.confirmOxxoPayment(
+					checkout_response.client_secret,
+					checkout_response.confirm_payment_data
+				)
+					.then(function (response) {
+						wc_stripe_form.handleConfirmResponse( checkout_response, response );
+					} );
+			} );
 		},
 
 		/**
@@ -663,7 +820,7 @@ jQuery( function( $ ) {
 		 */
 		onError: function( e, result ) {
 			var message = result.error.message;
-			var selectedMethodElement = wc_stripe_form.getSelectedPaymentElement().closest( 'li' );
+			var selectedMethodElement = wc_stripe_form.getSelectedPaymentElement().closest( '.wc_payment_method' );
 			var savedTokens = selectedMethodElement.find( '.woocommerce-SavedPaymentMethods-tokenInput' );
 			var errorContainer;
 
@@ -696,9 +853,7 @@ jQuery( function( $ ) {
 			 */
 			if ( wc_stripe_form.isSepaChosen() ) {
 				if ( 'invalid_owner_name' === result.error.code && wc_stripe_params.hasOwnProperty( result.error.code ) ) {
-					var error = $( '<div><ul class="woocommerce-error"><li /></ul></div>' );
-					error.find( 'li' ).text( wc_stripe_params[ result.error.code ] ); // Prevent XSS
-					wc_stripe_form.submitError( error.html() );
+					wc_stripe_form.submitError( wc_stripe_params[ result.error.code ] );
 					return;
 				}
 			}
@@ -720,12 +875,13 @@ jQuery( function( $ ) {
 				message = wc_stripe_params.invalid_request_error;
 			}
 
-			if ( 'card_error' === result.error.type && wc_stripe_params.hasOwnProperty( result.error.code ) ) {
+			if ( wc_stripe_params.hasOwnProperty( result.error.code ) ) {
 				message = wc_stripe_params[ result.error.code ];
 			}
 
-			if ( 'validation_error' === result.error.type && wc_stripe_params.hasOwnProperty( result.error.code ) ) {
-				message = wc_stripe_params[ result.error.code ];
+			// Correctly sets the insufficient funds message.
+			if ( 'card_declined' === result.error.code && 'insufficient_funds' === result.error?.decline_code ) {
+				message = wc_stripe_params.insufficient_funds;
 			}
 
 			wc_stripe_form.reset();
@@ -748,7 +904,13 @@ jQuery( function( $ ) {
 		 *
 		 * @param {Object} error_message An error message jQuery object.
 		 */
-		submitError: function( error_message ) {
+		submitError: function( error_message, is_html = false ) {
+			if( ! is_html ) {
+				var error = $( '<div><ul class="woocommerce-error"><li /></ul></div>' );
+				error.find( 'li' ).text( error_message ); // Prevent XSS
+				error_message = error.html();
+			}
+
 			$( '.woocommerce-NoticeGroup-checkout, .woocommerce-error, .woocommerce-message' ).remove();
 			wc_stripe_form.form.prepend( '<div class="woocommerce-NoticeGroup woocommerce-NoticeGroup-checkout">' + error_message + '</div>' );
 			wc_stripe_form.form.removeClass( 'processing' ).unblock();
@@ -788,7 +950,7 @@ jQuery( function( $ ) {
 		 * in order to allow customers to confirm an 3DS/SCA authorization, or stripe.handleCardSetup if
 		 * what needs to be confirmed is a SetupIntent.
 		 *
-		 * Those redirects/hashes are generated in `WC_Gateway_Stripe::process_payment`.
+		 * Those redirects/hashes are generated in `WC_Stripe_UPE_Payment_Gateway::process_payment`.
 		 */
 		onHashChange: function() {
 			var partials = window.location.hash.match( /^#?confirm-(pi|si)-([^:]+):(.+)$/ );
@@ -840,7 +1002,8 @@ jQuery( function( $ ) {
 						return;
 					}
 
-					window.location = redirectURL;
+					var intentId = intent?.id;
+					window.location = redirectURL + ( intentId ? '&intent_id=' + encodeURIComponent( intentId ) : '' );
 				} )
 				.catch( function( error ) {
 					if ( alwaysRedirect ) {

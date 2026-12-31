@@ -1,0 +1,51 @@
+@use '../../styles/abstracts/styles';
+
+.wcstripe-chip {
+	font-size: 12px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-weight: 400;
+	padding: 0.25rem 0.5rem;
+	border-radius: 0.2rem;
+	line-height: 16px;
+	white-space: nowrap;
+	flex-direction: row;
+	gap: 2px;
+
+	&.wc-stripe-chip-gray {
+		background: styles.$wp-gray-0;
+		color: styles.$wp-gray-80;
+		svg {
+			fill: styles.$wp-gray-80;
+		}
+	}
+	&.wc-stripe-chip-green {
+		background: styles.$wp-green-0;
+		color: styles.$wp-green-70;
+		svg {
+			fill: styles.$wp-green-70;
+		}
+	}
+	&.wc-stripe-chip-blue {
+		background: styles.$wp-blue-0;
+		color: styles.$wp-blue-70;
+		svg {
+			fill: styles.$wp-blue-70;
+		}
+	}
+	&.wc-stripe-chip-red {
+		background: styles.$wp-red-0;
+		color: styles.$wp-red-70;
+		svg {
+			fill: styles.$wp-red-70;
+		}
+	}
+	&.wc-stripe-chip-yellow {
+		background: styles.$wp-yellow-0;
+		color: styles.$wp-yellow-70;
+		svg {
+			fill: styles.$wp-yellow-70;
+		}
+	}
+}

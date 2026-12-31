@@ -5,8 +5,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 /**
  * Base for Failed Renewal/Pre-Order Authentication Notifications.
- *
- * @extends WC_Email
  */
 abstract class WC_Stripe_Email_Failed_Authentication extends WC_Email {
 	/**
@@ -25,14 +23,14 @@ abstract class WC_Stripe_Email_Failed_Authentication extends WC_Email {
 		ob_start();
 		wc_get_template(
 			$this->template_html,
-			array(
+			[
 				'order'             => $this->object,
 				'email_heading'     => $this->get_heading(),
 				'sent_to_admin'     => false,
 				'plain_text'        => false,
 				'authorization_url' => $this->get_authorization_url( $this->object ),
 				'email'             => $this,
-			),
+			],
 			'',
 			$this->template_base
 		);
@@ -48,14 +46,14 @@ abstract class WC_Stripe_Email_Failed_Authentication extends WC_Email {
 		ob_start();
 		wc_get_template(
 			$this->template_plain,
-			array(
+			[
 				'order'             => $this->object,
 				'email_heading'     => $this->get_heading(),
 				'sent_to_admin'     => false,
 				'plain_text'        => true,
 				'authorization_url' => $this->get_authorization_url( $this->object ),
 				'email'             => $this,
-			),
+			],
 			'',
 			$this->template_base
 		);
@@ -69,34 +67,37 @@ abstract class WC_Stripe_Email_Failed_Authentication extends WC_Email {
 	 * @return string
 	 */
 	public function get_authorization_url( $order ) {
-		return add_query_arg( 'wc-stripe-confirmation', 1, $order->get_checkout_payment_url( false ) );
+		return esc_url( add_query_arg( 'wc-stripe-confirmation', 1, $order->get_checkout_payment_url( false ) ) );
 	}
 
 	/**
 	 * Uses specific fields from `WC_Email_Customer_Invoice` for this email.
+	 *
+	 * @return void
 	 */
 	public function init_form_fields() {
 		parent::init_form_fields();
 		$base_fields = $this->form_fields;
 
-		$this->form_fields = array(
-			'enabled'    => array(
+		$this->form_fields = [
+			'enabled'    => [
 				'title'   => _x( 'Enable/Disable', 'an email notification', 'woocommerce-gateway-stripe' ),
 				'type'    => 'checkbox',
 				'label'   => __( 'Enable this email notification', 'woocommerce-gateway-stripe' ),
 				'default' => 'yes',
-			),
+			],
 
 			'subject'    => $base_fields['subject'],
 			'heading'    => $base_fields['heading'],
 			'email_type' => $base_fields['email_type'],
-		);
+		];
 	}
 
 	/**
 	 * Triggers the email.
 	 *
 	 * @param WC_Order $order The renewal order whose payment failed.
+	 * @return void
 	 */
 	public function trigger( $order ) {
 		if ( ! $this->is_enabled() ) {

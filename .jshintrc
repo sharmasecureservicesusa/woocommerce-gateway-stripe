@@ -1,19 +1,19 @@
 {
+	"esversion": 11,
 	"boss": true,
 	"curly": true,
 	"eqeqeq": true,
 	"eqnull": true,
-	"es3": true,
 	"expr": true,
 	"immed": true,
 	"noarg": true,
-	"onevar": true,
 	"quotmark": "single",
-	"trailing": true,
 	"undef": true,
 	"unused": true,
 
 	"browser": true,
+
+	"jasmine": true,
 
 	"globals": {
 		"_": false,

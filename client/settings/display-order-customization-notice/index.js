@@ -1,0 +1,54 @@
+/* global wc_stripe_settings_params */
+import styled from '@emotion/styled';
+import React, { useState } from 'react';
+import { info } from '@wordpress/icons';
+import { Icon, Notice } from '@wordpress/components';
+import { __ } from '@wordpress/i18n';
+import { dismissNotice } from 'wcstripe/utils';
+
+const NoticeWrapper = styled( Notice )`
+	margin: 0 0 24px 0;
+	background: #f0f6fc;
+`;
+
+const NoticeContent = styled.div`
+	display: inline-grid;
+	grid-template-columns: auto auto auto;
+	gap: 12px;
+
+	> svg {
+		fill: var( --wp-admin-theme-color );
+	}
+`;
+
+const DisplayOrderCustomizationNotice = ( { isOCEnabled } ) => {
+	const [ showNotice, setShowNotice ] = useState(
+		// eslint-disable-next-line camelcase
+		wc_stripe_settings_params.show_customization_notice
+	);
+
+	const handleDismissNotice = () => {
+		dismissNotice( 'wc_stripe_show_customization_notice', () => {
+			setShowNotice( false );
+		} );
+	};
+
+	// eslint-disable-next-line camelcase
+	if ( ! showNotice || isOCEnabled ) {
+		return null;
+	}
+
+	return (
+		<NoticeWrapper isDismissible={ true } onRemove={ handleDismissNotice }>
+			<NoticeContent>
+				<Icon icon={ info } size={ 24 } />
+				{ __(
+					"Customize the display order of Stripe payment methods for customers at checkout. This customization occurs within the plugin and won't affect the order in relation to other installed payment providers.",
+					'woocommerce-gateway-stripe'
+				) }
+			</NoticeContent>
+		</NoticeWrapper>
+	);
+};
+
+export default DisplayOrderCustomizationNotice;

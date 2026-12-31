@@ -1,0 +1,77 @@
+name: PHP code coverage
+
+on:
+  push:
+    paths:
+      - '**.php'
+
+permissions:
+  pull-requests: write
+  contents: read
+
+jobs:
+  get-woocommerce-versions:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      woocommerce-versions-json: ${{ steps.get-released-woocommerce-versions.outputs.versions-json }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Get WooCommerce plugin versions
+        id: get-released-woocommerce-versions
+        uses: ./.github/actions/get-wordpress-plugin-versions
+        with:
+          plugin-slug: woocommerce
+          version-count: 1
+  get-wordpress-versions:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      wordpress-versions-json: ${{ steps.get-wordpress-versions.outputs.versions-json }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Get WordPress versions
+        id: get-wordpress-versions
+        uses: ./.github/actions/get-wordpress-versions
+        with:
+          version-count: 1
+  test:
+    if: ${{ ! contains( github.event.head_commit.message, 'Merge branch' ) }}
+    needs: [ get-woocommerce-versions, get-wordpress-versions ]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    name: PHP=8.1, WP=L, WC=L
+    env:
+      PHP_VERSION: '8.1'
+      WP_VERSION: ${{ fromJson(needs.get-wordpress-versions.outputs.wordpress-versions-json)[0] }}
+      WC_VERSION: ${{ fromJson(needs.get-woocommerce-versions.outputs.woocommerce-versions-json)[0] }}
+    steps:
+      - name: Get Changed Files
+        id: get-changed-files
+        uses: hanseltimeindustries/get-changed-files@0b9ab9b0bdbe9384ab0202b4c119fd8f88747335 # v1.1.2
+        with:
+          format: 'space-delimited'
+          filter: '**/*.php'
+
+      - name: Get PR number
+        id: number
+        uses: bcgov-nr/action-get-pr@28b0adf8e4d40720d41f9c87356ce24b0a4bd6af # v0.3.1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run CI tests with coverage report
+        if: ${{ steps.get-changed-files.outputs.added_modified }}
+        uses: ./.github/actions/ci-tests-with-coverage
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+        
+      - name: Code coverage report comment
+        if: ${{ steps.get-changed-files.outputs.added_modified }}
+        uses: ./.github/actions/php-coverage-comment
+        with:
+          changed-files: ${{ steps.get-changed-files.outputs.added_modified }}
+          pr-number: ${{ steps.number.outputs.pr }}

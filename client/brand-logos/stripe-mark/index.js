@@ -1,0 +1,25 @@
+import clsx from 'clsx';
+import mark from './mark.svg';
+import { __ } from '@wordpress/i18n';
+
+/**
+ * StripeMark component.
+ *
+ * @param {Object} props             The component props.
+ * @param {string} [props.className] Additional classes to add to the StripeMark component.
+ * @param {any}    props.restProps   Additional props to add to the StripeMark component.
+ *
+ * @return {JSX.Element} The rendered StripeMark component.
+ */
+const StripeMark = ( { className, ...restProps } ) => (
+	<img
+		className={ clsx( 'woocommerce-stripe-mark-logo', className ) }
+		src={ mark }
+		width="64"
+		height="64"
+		alt={ __( 'Stripe logo', 'woocommerce-gateway-stripe' ) }
+		{ ...restProps }
+	/>
+);
+
+export default StripeMark;

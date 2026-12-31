@@ -11,39 +11,44 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class WC_Stripe_Apple_Pay_Registration {
 	/**
-	 * Enabled.
+	 * Cached Stripe settings.
 	 *
 	 * @var
 	 */
-	public $stripe_settings;
+	private $stripe_settings;
 
 	/**
-	 * Apple Pay Domain Set.
-	 *
-	 * @var bool
-	 */
-	public $apple_pay_domain_set;
-
-	/**
-	 * Stores Apple Pay domain verification issues.
+	 * Current domain name.
 	 *
 	 * @var string
 	 */
-	public $apple_pay_verify_notice;
+	private $domain_name;
+
+	/**
+	 * Stores Apple Pay domain registration issues.
+	 *
+	 * @var string
+	 */
+	public $apple_pay_registration_notice;
 
 	public function __construct() {
-		add_action( 'init', array( $this, 'add_domain_association_rewrite_rule' ) );
-		add_filter( 'query_vars', array( $this, 'whitelist_domain_association_query_param' ), 10, 1 );
-		add_action( 'parse_request', array( $this, 'parse_domain_association_request' ), 10, 1 );
+		$this->domain_name = (string) wp_parse_url( get_site_url(), PHP_URL_HOST );
 
-		add_action( 'woocommerce_stripe_updated', array( $this, 'verify_domain_if_configured' ) );
-		add_action( 'add_option_woocommerce_stripe_settings', array( $this, 'verify_domain_on_new_settings' ), 10, 2 );
-		add_action( 'update_option_woocommerce_stripe_settings', array( $this, 'verify_domain_on_updated_settings' ), 10, 2 );
-		add_action( 'admin_notices', array( $this, 'admin_notices' ) );
+		$this->apple_pay_registration_notice = '';
+	}
 
-		$this->stripe_settings         = get_option( 'woocommerce_stripe_settings', array() );
-		$this->apple_pay_domain_set    = 'yes' === $this->get_option( 'apple_pay_domain_set', 'no' );
-		$this->apple_pay_verify_notice = '';
+	/**
+	 * Registers the registration hooks. Kept out of the constructor so
+	 * instantiating the class never stacks duplicate callbacks; the bootstrap
+	 * calls this exactly once.
+	 *
+	 * @since 11.0.0
+	 * @return void
+	 */
+	public function register_hooks(): void {
+		add_action( 'admin_init', [ $this, 'register_domain_on_domain_name_change' ] );
+		add_action( 'update_option_woocommerce_stripe_settings', [ $this, 'register_domain_on_updated_settings' ], 10, 2 );
+		add_action( 'admin_notices', [ $this, 'admin_notices' ] );
 	}
 
 	/**
@@ -54,213 +59,242 @@ class WC_Stripe_Apple_Pay_Registration {
 	 * @param string default
 	 * @return string $setting_value
 	 */
-	public function get_option( $setting = '', $default = '' ) {
+	public function get_option( $setting = '', $default_value = '' ) {
 		if ( empty( $this->stripe_settings ) ) {
-			return $default;
+			$this->stripe_settings = WC_Stripe_Helper::get_stripe_settings();
 		}
 
 		if ( ! empty( $this->stripe_settings[ $setting ] ) ) {
 			return $this->stripe_settings[ $setting ];
 		}
 
-		return $default;
+		return $default_value;
 	}
 
 	/**
-	 * Whether the gateway and Payment Request Button (prerequisites for Apple Pay) are enabled.
+	 * Whether the domain is set.
+	 *
+	 * @return bool
+	 */
+	public function is_domain_set() {
+		return 'yes' === $this->get_option( 'apple_pay_domain_set', 'no' );
+	}
+
+	/**
+	 * Whether the gateway and Express Checkout Buttons (prerequisites for Apple Pay) are enabled.
 	 *
 	 * @since 4.5.4
 	 * @return string Whether Apple Pay required settings are enabled.
 	 */
 	private function is_enabled() {
-		$stripe_enabled                 = 'yes' === $this->get_option( 'enabled', 'no' );
-		$payment_request_button_enabled = 'yes' === $this->get_option( 'payment_request', 'yes' );
+		$stripe_enabled = 'yes' === $this->get_option( 'enabled', 'no' );
 
-		return $stripe_enabled && $payment_request_button_enabled;
+		$gateway                         = WC_Stripe::get_instance()->get_main_stripe_gateway();
+		$express_checkout_button_enabled = $gateway->is_express_checkout_enabled();
+
+		return $stripe_enabled && $express_checkout_button_enabled;
 	}
 
 	/**
 	 * Gets the Stripe secret key for the current mode.
 	 *
 	 * @since 4.5.3
+	 * @version 4.9.0
+	 *
+	 * @param array $settings Optional. The Stripe settings to check.
+	 *
 	 * @return string Secret key.
 	 */
-	private function get_secret_key() {
-		$testmode = 'yes' === $this->get_option( 'testmode', 'no' );
-		return $testmode ? $this->get_option( 'test_secret_key' ) : $this->get_option( 'secret_key' );
+	private function get_secret_key( $settings = null ) {
+		$key_name = ( 'yes' === $this->get_option( 'testmode', 'no' ) ) ? 'test_secret_key' : 'secret_key';
+
+		if ( ! empty( $settings ) && isset( $settings[ $key_name ] ) ) {
+			return $settings[ $key_name ];
+		}
+
+		return $this->get_option( $key_name );
 	}
 
 	/**
-	 * Adds a rewrite rule for serving the domain association file from the proper location.
-	 */
-	public function add_domain_association_rewrite_rule() {
-		$regex    = '^\.well-known\/apple-developer-merchantid-domain-association$';
-		$redirect = 'index.php?apple-developer-merchantid-domain-association=1';
-
-		add_rewrite_rule( $regex, $redirect, 'top' );
-	}
-
-	/**
-	 * Add to the list of publicly allowed query variables.
+	 * Trigger Apple Pay registration upon domain name change.
 	 *
-	 * @param  array $query_vars - provided public query vars.
-	 * @return array Updated public query vars.
-	 */
-	public function whitelist_domain_association_query_param( $query_vars ) {
-		$query_vars[] = 'apple-developer-merchantid-domain-association';
-		return $query_vars;
-	}
-
-	/**
-	 * Serve domain association file when proper query param is provided.
+	 * Note: This will also cover the case where Apple Pay is enabled
+	 * for the first time for the current domain.
 	 *
-	 * @param WP WordPress environment object.
+	 * @since 4.9.0
 	 */
-	public function parse_domain_association_request( $wp ) {
-		if (
-			! isset( $wp->query_vars['apple-developer-merchantid-domain-association'] ) ||
-			'1' !== $wp->query_vars['apple-developer-merchantid-domain-association']
-		) {
+	public function register_domain_on_domain_name_change() {
+		// Require WooCommerce admin permissions for registration.
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
 
-		$path = WC_STRIPE_PLUGIN_PATH . '/apple-developer-merchantid-domain-association';
-		header( 'Content-Type: application/octet-stream' );
-		echo esc_html( file_get_contents( $path ) );
-		exit;
+		if ( $this->domain_name !== $this->get_option( 'apple_pay_verified_domain' ) ) {
+			$this->register_domain_if_configured();
+		}
 	}
 
 	/**
-	 * Makes request to register the domain with Stripe/Apple Pay.
+	 * Makes request to register the domain with Stripe.
 	 *
-	 * @since 3.1.0
-	 * @version 4.5.4
 	 * @param string $secret_key
+	 * @throws Exception If domain registration request fails.
+	 * @since 3.1.0
+	 * @version 4.9.0
 	 */
 	private function make_domain_registration_request( $secret_key ) {
 		if ( empty( $secret_key ) ) {
-			throw new Exception( __( 'Unable to verify domain - missing secret key.', 'woocommerce-gateway-stripe' ) );
+			throw new Exception( __( 'Unable to register domain - missing secret key.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
-		$endpoint = 'https://api.stripe.com/v1/apple_pay/domains';
+		$endpoint = 'https://api.stripe.com/v1/payment_method_domains';
 
-		$data = array(
-			'domain_name' => $_SERVER['HTTP_HOST'],
-		);
+		$data = [
+			'domain_name' => $this->domain_name,
+		];
 
-		$headers = array(
-			'User-Agent'    => 'WooCommerce Stripe Apple Pay',
+		$headers = [
+			'User-Agent'    => 'WooCommerce Stripe',
 			'Authorization' => 'Bearer ' . $secret_key,
-		);
+		];
 
 		$response = wp_remote_post(
 			$endpoint,
-			array(
+			[
 				'headers' => $headers,
 				'body'    => http_build_query( $data ),
-			)
+				'timeout' => 30,
+			]
 		);
 
 		if ( is_wp_error( $response ) ) {
 			/* translators: error message */
-			throw new Exception( sprintf( __( 'Unable to verify domain - %s', 'woocommerce-gateway-stripe' ), $response->get_error_message() ) );
+			throw new Exception( sprintf( __( 'Unable to register domain - %s', 'woocommerce-gateway-stripe' ), $response->get_error_message() ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 
-		if ( 200 !== $response['response']['code'] ) {
-			$parsed_response = json_decode( $response['body'] );
+		$response_code   = (int) wp_remote_retrieve_response_code( $response );
+		$parsed_response = json_decode( wp_remote_retrieve_body( $response ) );
 
-			$this->apple_pay_verify_notice = $parsed_response->error->message;
+		// Stripe reports request-level failures (e.g. invalid key) as a top-level
+		// `error` object; without this check they would be recorded as successful.
+		$stripe_error_message = $parsed_response->error->message ?? '';
+		if ( ! empty( $stripe_error_message ) ) {
+			$this->apple_pay_registration_notice = $stripe_error_message;
 
 			/* translators: error message */
-			throw new Exception( sprintf( __( 'Unable to verify domain - %s', 'woocommerce-gateway-stripe' ), $parsed_response->error->message ) );
+			throw new Exception( sprintf( __( 'Unable to register domain - %s', 'woocommerce-gateway-stripe' ), $stripe_error_message ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		if ( $response_code < 200 || $response_code >= 300 ) {
+			/* translators: HTTP status code */
+			throw new Exception( sprintf( __( 'Unable to register domain - Stripe returned an unexpected HTTP status code: %d.', 'woocommerce-gateway-stripe' ), $response_code ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		// A 2xx body that is not a payment method domain object (e.g. a proxy error
+		// page) must not count as a registration. Must stay last: error responses
+		// would fail this too, but the checks above give a more useful message.
+		if ( ! is_object( $parsed_response ) || empty( $parsed_response->id ) ) {
+			throw new Exception( __( 'Unable to register domain - unexpected response from Stripe.', 'woocommerce-gateway-stripe' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+		}
+
+		$apple_pay_registration_notice = $parsed_response->apple_pay->status_details->error_message ?? '';
+		if ( ! empty( $apple_pay_registration_notice ) ) {
+			$this->apple_pay_registration_notice = $apple_pay_registration_notice;
+
+			/* translators: error message */
+			throw new Exception( sprintf( __( 'Unable to register domain - %s', 'woocommerce-gateway-stripe' ), $apple_pay_registration_notice ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 		}
 	}
 
 	/**
-	 * Processes the Apple Pay domain verification.
+	 * Processes a payment method domain registration.
 	 *
 	 * @since 3.1.0
 	 * @version 4.5.4
 	 *
 	 * @param string $secret_key
 	 *
-	 * @return bool Whether domain verification succeeded.
+	 * @return bool Whether domain registration succeeded.
 	 */
-	public function register_domain_with_apple( $secret_key ) {
+	public function register_domain( $secret_key ) {
 		try {
 			$this->make_domain_registration_request( $secret_key );
 
-			// No errors to this point, verification success!
-			$this->stripe_settings['apple_pay_domain_set'] = 'yes';
-			$this->apple_pay_domain_set                    = true;
+			// No errors to this point, registration success!
+			// Reload the settings, to avoid overwriting old, cached values.
+			$settings                              = WC_Stripe_Helper::get_stripe_settings();
+			$settings['apple_pay_verified_domain'] = $this->domain_name;
+			$settings['apple_pay_domain_set']      = 'yes';
+			WC_Stripe_Helper::update_main_stripe_settings( $settings );
 
-			update_option( 'woocommerce_stripe_settings', $this->stripe_settings );
+			// Update cached settings.
+			$this->stripe_settings = $settings;
 
-			WC_Stripe_Logger::log( 'Your domain has been verified with Apple Pay!' );
+			WC_Stripe_Logger::info( 'Your domain has been registered with Apple Pay!' );
 
 			return true;
 
 		} catch ( Exception $e ) {
-			$this->stripe_settings['apple_pay_domain_set'] = 'no';
-			$this->apple_pay_domain_set                    = false;
+			$settings                              = WC_Stripe_Helper::get_stripe_settings();
+			$settings['apple_pay_verified_domain'] = $this->domain_name;
+			$settings['apple_pay_domain_set']      = 'no';
+			WC_Stripe_Helper::update_main_stripe_settings( $settings );
 
-			update_option( 'woocommerce_stripe_settings', $this->stripe_settings );
+			// Update cached settings.
+			$this->stripe_settings = $settings;
 
-			WC_Stripe_Logger::log( 'Error: ' . $e->getMessage() );
+			WC_Stripe_Logger::error( 'Error in Apple Pay domain registration for domain: ' . $this->domain_name, [ 'error_message' => $e->getMessage() ] );
 
 			return false;
 		}
 	}
 
 	/**
-	 * Process the Apple Pay domain verification if proper settings are configured.
+	 * Process the Apple Pay domain registration if proper settings are configured.
 	 *
 	 * @since 4.5.4
-	 * @version 4.5.4
+	 * @version 4.9.0
 	 */
-	public function verify_domain_if_configured() {
+	public function register_domain_if_configured() {
 		$secret_key = $this->get_secret_key();
 
-		if ( ! $this->is_enabled() || empty( $secret_key ) ) {
+		if ( empty( $this->domain_name ) || ! $this->is_enabled() || empty( $secret_key ) ) {
 			return;
 		}
 
-		// Ensure that domain association file will be served.
-		flush_rewrite_rules();
+		if ( ! $this->is_available() ) {
+			return;
+		}
 
 		// Register the domain with Apple Pay.
-		$verification_complete = $this->register_domain_with_apple( $secret_key );
+		$registration_complete = $this->register_domain( $secret_key );
 
 		// Show/hide notes if necessary.
-		WC_Stripe_Inbox_Notes::notify_on_apple_pay_domain_verification( $verification_complete );
+		WC_Stripe_Inbox_Notes::notify_on_apple_pay_domain_registration( $registration_complete );
 	}
 
 	/**
-	 * Conditionally process the Apple Pay domain verification after settings are initially set.
+	 * Conditionally process the Apple Pay domain registration after settings are updated.
 	 *
-	 * @since 4.5.4
-	 * @version 4.5.4
-	 */
-	public function verify_domain_on_new_settings( $option, $settings ) {
-		$this->verify_domain_on_updated_settings( array(), $settings );
-	}
-
-	/**
-	 * Conditionally process the Apple Pay domain verification after settings are updated.
+	 * @param array $prev_settings The settings before the update.
+	 * @param array $settings The settings after the update.
 	 *
+	 * @return void
 	 * @since 4.5.3
 	 * @version 4.5.4
 	 */
-	public function verify_domain_on_updated_settings( $prev_settings, $settings ) {
-		// Grab previous state and then update cached settings.
-		$this->stripe_settings = $prev_settings;
-		$prev_secret_key       = $this->get_secret_key();
-		$prev_is_enabled       = $this->is_enabled();
-		$this->stripe_settings = $settings;
+	public function register_domain_on_updated_settings( $prev_settings, $settings ) {
+		// A rotated access token still belongs to the same account and needs no new domain registration.
+		if ( WC_Stripe_Connect::is_refreshing_connection() ) {
+			return;
+		}
 
-		// If Stripe or Payment Request Button wasn't enabled (or secret key was different) then might need to verify now.
-		if ( ! $prev_is_enabled || ( $this->get_secret_key() !== $prev_secret_key ) ) {
-			$this->verify_domain_if_configured();
+		$prev_secret_key    = $this->get_secret_key( $prev_settings );
+		$current_secret_key = $this->get_secret_key( $settings );
+
+		// If secret key was different, then we might need to register again.
+		if ( $current_secret_key !== $prev_secret_key ) {
+			$this->register_domain_if_configured();
 		}
 	}
 
@@ -278,43 +312,59 @@ class WC_Stripe_Apple_Pay_Registration {
 			return;
 		}
 
-		$empty_notice = empty( $this->apple_pay_verify_notice );
-		if ( $empty_notice && ( $this->apple_pay_domain_set || empty( $this->secret_key ) ) ) {
+		$empty_notice = empty( $this->apple_pay_registration_notice );
+		if ( $empty_notice && ( $this->is_domain_set() || empty( $this->get_secret_key() ) ) ) {
 			return;
 		}
 
 		/**
-		 * Apple pay is enabled by default and domain verification initializes
-		 * when setting screen is displayed. So if domain verification is not set,
+		 * Apple pay is enabled by default and domain registration initializes
+		 * when setting screen is displayed. So if domain registration is not set,
 		 * something went wrong so lets notify user.
 		 */
-		$allowed_html                      = array(
-			'a' => array(
-				'href'  => array(),
-				'title' => array(),
-			),
-		);
-		$verification_failed_without_error = __( 'Apple Pay domain verification failed.', 'woocommerce-gateway-stripe' );
-		$verification_failed_with_error    = __( 'Apple Pay domain verification failed with the following error:', 'woocommerce-gateway-stripe' );
-		$check_log_text                    = sprintf(
-			/* translators: 1) HTML anchor open tag 2) HTML anchor closing tag */
-			esc_html__( 'Please check the %1$slogs%2$s for more details on this issue. Logging must be enabled to see recorded logs.', 'woocommerce-gateway-stripe' ),
-			'<a href="' . admin_url( 'admin.php?page=wc-status&tab=logs' ) . '">',
-			'</a>'
-		);
-
+		$allowed_html                      = [
+			'a' => [
+				'href'  => [],
+				'title' => [],
+			],
+		];
+		$registration_failed_without_error = __( 'Apple Pay domain registration failed.', 'woocommerce-gateway-stripe' );
+		$registration_failed_with_error    = __( 'Apple Pay domain registration failed with the following error:', 'woocommerce-gateway-stripe' );
 		?>
 		<div class="error stripe-apple-pay-message">
 			<?php if ( $empty_notice ) : ?>
-				<p><?php echo esc_html( $verification_failed_without_error ); ?></p>
+				<p><?php echo esc_html( $registration_failed_without_error ); ?></p>
 			<?php else : ?>
-				<p><?php echo esc_html( $verification_failed_with_error ); ?></p>
-				<p><i><?php echo wp_kses( make_clickable( esc_html( $this->apple_pay_verify_notice ) ), $allowed_html ); ?></i></p>
+				<p><?php echo esc_html( $registration_failed_with_error ); ?></p>
+				<p><i><?php echo wp_kses( make_clickable( esc_html( $this->apple_pay_registration_notice ) ), $allowed_html ); ?></i></p>
 			<?php endif; ?>
-			<p><?php echo $check_log_text; ?></p>
+			<p>
+				<?php
+					printf(
+						/* translators: 1) HTML anchor open tag 2) HTML anchor closing tag */
+						esc_html__( 'Please check the %1$slogs%2$s for more details on this issue. Logging must be enabled to see recorded logs.', 'woocommerce-gateway-stripe' ),
+						'<a href="' . esc_url( admin_url( 'admin.php?page=wc-status&tab=logs' ) ) . '">',
+						'</a>'
+					);
+				?>
+			</p>
 		</div>
 		<?php
 	}
-}
 
-new WC_Stripe_Apple_Pay_Registration();
+	/**
+	 * Returns whether Apple Pay can be registered.
+	 *
+	 * @since 7.6.0
+	 *
+	 * @return boolean
+	 */
+	private function is_available(): bool {
+		$cached_account_data = WC_Stripe::get_instance()->account->get_cached_account_data();
+		$account_country     = $cached_account_data['country'] ?? null;
+
+		// Stripe Elements doesn’t support Apple Pay for Stripe accounts in India.
+		// https://docs.stripe.com/stripe-js/elements/payment-request-button?client=html#prerequisites
+		return WC_Stripe_Country_Code::INDIA !== $account_country;
+	}
+}
